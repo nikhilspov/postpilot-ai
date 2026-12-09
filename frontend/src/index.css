@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: max(1rem, 1em);
+  }
+}
+
+/* Modern accessible validation feedback only after user interaction */
+.field-control:user-invalid {
+  border-color: rgb(244 63 94 / 0.8);
+  background-color: rgb(244 63 94 / 0.08);
+}
+
+.field-control:user-invalid + .field-error {
+  display: flex;
+}
+
+.field-error {
+  display: none;
+}
+
+/* Choice cards without layout shift using :has(:checked) */
+.choice-card {
+  border: 2px solid rgb(51 65 85 / 0.8);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.choice-card:has(> input:checked) {
+  border-color: rgb(99 102 241);
+  background-color: rgb(99 102 241 / 0.12);
+  box-shadow: 0 0 0 1px rgb(99 102 241 / 0.35);
+}
+
+.choice-card:has(> input:focus-visible) {
+  outline: 2px solid rgb(129 140 248);
+  outline-offset: 2px;
+}
+
+/* Responsive preview cards adapting to container width */
+.preview-card {
+  container-type: inline-size;
+}

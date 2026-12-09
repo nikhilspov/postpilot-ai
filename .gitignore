@@ -1,0 +1,60 @@
+# ==============================================================================
+# Environment variables, API keys & OAuth tokens (NEVER commit real secrets)
+# ==============================================================================
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+credentials.json
+token.json
+*.pem
+*.key
+
+# ==============================================================================
+# Python virtual environments & caches
+# ==============================================================================
+.venv/
+venv/
+env/
+.Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+
+# ==============================================================================
+# SQLite databases & user-uploaded/generated media
+# ==============================================================================
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+backend/data/
+backend/uploads/
+
+# ==============================================================================
+# Node.js / Frontend build & cache artifacts
+# ==============================================================================
+node_modules/
+frontend/node_modules/
+dist/
+dist-ssr/
+frontend/dist/
+frontend/.vite/
+
+# ==============================================================================
+# Temporary files, logs & IDE/OS metadata
+# ==============================================================================
+*.log
+*.tmp
+*.temp
+.cache/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
