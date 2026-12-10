@@ -22,6 +22,22 @@ export async function fetchHealth() {
   return handleResponse(res);
 }
 
+export async function fetchLinkedInAuthStatus() {
+  const res = await fetch("/api/auth/linkedin/status");
+  return handleResponse(res);
+}
+
+export async function disconnectLinkedIn() {
+  const res = await fetch("/api/auth/linkedin/disconnect", {
+    method: "POST",
+  });
+  return handleResponse(res);
+}
+
+export function startLinkedInLogin() {
+  window.location.assign("/api/auth/linkedin/login");
+}
+
 export async function listPosts() {
   const res = await fetch("/api/posts");
   return handleResponse(res);

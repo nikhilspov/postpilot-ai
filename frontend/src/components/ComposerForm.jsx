@@ -61,11 +61,48 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function getPlatformConnectionMeta(platId, platformReadiness, linkedInStatus) {
+  if (platId !== "linkedin") {
+    const apiReady = platformReadiness?.[platId]?.configured;
+    return apiReady
+      ? { text: "API connected", className: "text-emerald-400" }
+      : { text: "API not configured", className: "text-slate-500" };
+  }
+
+  const liHealth = platformReadiness?.linkedin;
+  const source = linkedInStatus?.source || liHealth?.source || "none";
+  const signedIn = Boolean(linkedInStatus?.signed_in ?? liHealth?.signed_in);
+  const publishingReady = Boolean(
+    linkedInStatus?.publishing_ready ?? liHealth?.publishing_ready ?? liHealth?.configured
+  );
+  const expired = Boolean(linkedInStatus?.expired ?? liHealth?.expired);
+  const decryptError = Boolean(
+    linkedInStatus?.decrypt_error ?? liHealth?.decrypt_error ?? source === "decrypt_error"
+  );
+  const missingScopes =
+    linkedInStatus?.missing_scopes || liHealth?.missing_scopes || [];
+
+  if (decryptError || expired) {
+    return { text: "Reconnect required", className: "text-rose-400" };
+  }
+  if (signedIn && !publishingReady && missingScopes.length > 0) {
+    return { text: "Missing permission", className: "text-amber-400" };
+  }
+  if (source === "oauth" && publishingReady) {
+    return { text: "OAuth connected", className: "text-emerald-400" };
+  }
+  if (source === "env" && publishingReady) {
+    return { text: "Environment connected", className: "text-emerald-400" };
+  }
+  return { text: "Not connected", className: "text-slate-500" };
+}
+
 export function ComposerForm({
   onGenerate,
   isGenerating,
   uploadProgress,
   platformReadiness,
+  linkedInStatus,
   geminiConfigured,
   ffmpegAvailable,
 }) {
@@ -391,7 +428,11 @@ export function ComposerForm({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {PLATFORMS.map((plat) => {
               const checked = selectedPlatforms.includes(plat.id);
-              const apiReady = platformReadiness?.[plat.id]?.configured;
+              const statusMeta = getPlatformConnectionMeta(
+                plat.id,
+                platformReadiness,
+                linkedInStatus
+              );
               return (
                 <label
                   key={plat.id}
@@ -416,12 +457,8 @@ export function ComposerForm({
                       <span className="text-sm font-semibold text-white">{plat.name}</span>
                     </div>
                     <p className="mt-0.5 text-xs text-slate-400">{plat.hint}</p>
-                    <p
-                      className={`mt-1 text-[11px] font-medium ${
-                        apiReady ? "text-emerald-400" : "text-slate-500"
-                      }`}
-                    >
-                      {apiReady ? "API connected" : "API not configured"}
+                    <p className={`mt-1 text-[11px] font-medium ${statusMeta.className}`}>
+                      {statusMeta.text}
                     </p>
                   </div>
                 </label>

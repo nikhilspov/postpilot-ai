@@ -7,15 +7,19 @@ import {
   Film,
   History,
   LayoutGrid,
+  Link2,
   RefreshCw,
   Rocket,
   Send,
   ShieldCheck,
   Sparkles,
+  X,
   XCircle,
 } from "lucide-react";
 import {
+  disconnectLinkedIn,
   fetchHealth,
+  fetchLinkedInAuthStatus,
   generatePost,
   listPosts,
   publishApproved,
@@ -23,16 +27,42 @@ import {
   savePlatformDraft,
   schedulePost,
   setPlatformApproval,
+  startLinkedInLogin,
 } from "./api";
 import { ComposerForm } from "./components/ComposerForm";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { PlatformConnections } from "./components/PlatformConnections";
 import { PlatformPreviewCard } from "./components/PlatformPreviewCard";
 import { StatusBadge } from "./components/StatusBadge";
+
+const LINKEDIN_CALLBACK_MESSAGES = {
+  invalid_state:
+    "LinkedIn sign-in session could not be verified. Please try connecting again.",
+  state_expired:
+    "Your LinkedIn sign-in session expired (10-minute limit). Please try connecting again.",
+  access_denied: "LinkedIn authorization was cancelled or denied.",
+  missing_code:
+    "LinkedIn did not return an authorization code. Please try connecting again.",
+  missing_publish_scope:
+    "LinkedIn signed in, but the required publishing permission (w_member_social) was not granted. Reconnect and approve posting permission.",
+  oauth_not_configured:
+    "LinkedIn OAuth is not configured on the backend server. Check backend/.env settings.",
+  provider_error:
+    "LinkedIn returned an authentication error. Please try connecting again.",
+  oauth_error: "LinkedIn connection could not be completed. Please try again.",
+};
+
+const GENERIC_LINKEDIN_ERROR_MESSAGE =
+  "Unable to complete LinkedIn connection. Please try again.";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState("workspace");
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState("");
+  const [linkedInStatus, setLinkedInStatus] = useState(null);
+  const [isLoadingConnections, setIsLoadingConnections] = useState(false);
+  const [isDisconnectingLinkedIn, setIsDisconnectingLinkedIn] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
   const [posts, setPosts] = useState([]);
   const [activePost, setActivePost] = useState(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -54,23 +84,97 @@ export default function App() {
   }, [activePost?.id, activePost?.media?.aspect_preset, activePost?.media?.crop_mode]);
 
   const refreshAll = useCallback(async () => {
+    setIsLoadingConnections(true);
     try {
-      const [h, p] = await Promise.all([fetchHealth(), listPosts()]);
-      setHealth(h);
-      setHealthError("");
-      setPosts(p);
-      setActivePost((prev) => {
-        if (!prev) return p[0] || null;
-        return p.find((item) => item.id === prev.id) || p[0] || null;
-      });
-    } catch (err) {
-      setHealthError(err.message || "Backend is unreachable.");
+      const [healthRes, postsRes, liRes] = await Promise.allSettled([
+        fetchHealth(),
+        listPosts(),
+        fetchLinkedInAuthStatus(),
+      ]);
+
+      if (healthRes.status === "fulfilled") {
+        setHealth(healthRes.value);
+        setHealthError("");
+      } else {
+        setHealthError(healthRes.reason?.message || "Backend is unreachable.");
+      }
+
+      if (postsRes.status === "fulfilled") {
+        const p = postsRes.value;
+        setPosts(p);
+        setActivePost((prev) => {
+          if (!prev) return p[0] || null;
+          return p.find((item) => item.id === prev.id) || p[0] || null;
+        });
+      }
+
+      if (liRes.status === "fulfilled") {
+        setLinkedInStatus(liRes.value);
+        setConnectionError("");
+      } else {
+        setConnectionError(
+          liRes.reason?.message || "Unable to fetch LinkedIn connection status."
+        );
+      }
+    } finally {
+      setIsLoadingConnections(false);
     }
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linkedInCallback = params.get("linkedin");
+    const reasonCode = params.get("reason");
+
+    if (linkedInCallback) {
+      if (linkedInCallback === "connected") {
+        setBanner({
+          type: "success",
+          text: "LinkedIn account connected successfully. Encrypted credentials are saved for publishing.",
+        });
+      } else if (linkedInCallback === "error") {
+        const safeText =
+          (reasonCode && LINKEDIN_CALLBACK_MESSAGES[reasonCode]) ||
+          GENERIC_LINKEDIN_ERROR_MESSAGE;
+        setBanner({ type: "error", text: safeText });
+      }
+
+      params.delete("linkedin");
+      params.delete("reason");
+      const remainingQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${
+        remainingQuery ? `?${remainingQuery}` : ""
+      }${window.location.hash || ""}`;
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+
     refreshAll();
   }, [refreshAll]);
+
+  const handleDisconnectLinkedIn = async () => {
+    setIsDisconnectingLinkedIn(true);
+    setConnectionError("");
+    setBanner(null);
+    try {
+      const res = await disconnectLinkedIn();
+      if (res?.status) {
+        setLinkedInStatus(res.status);
+      }
+      await refreshAll();
+      setBanner({
+        type: "info",
+        text: res?.removed
+          ? "LinkedIn OAuth account disconnected. Existing posts, drafts, media, and logs remain preserved."
+          : "No stored LinkedIn OAuth session was active.",
+      });
+    } catch (err) {
+      const msg = err.message || "Failed to disconnect LinkedIn account.";
+      setConnectionError(msg);
+      setBanner({ type: "error", text: msg });
+    } finally {
+      setIsDisconnectingLinkedIn(false);
+    }
+  };
 
   const mergeUpdatedPost = (updated) => {
     setActivePost(updated);
@@ -288,6 +392,30 @@ export default function App() {
                   <Film className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{health.media?.ffmpeg_available ? "FFmpeg Ready" : "FFmpeg Missing"}</span>
                 </span>
+
+                <a
+                  href="#connected-accounts"
+                  onClick={() => setActiveTab("workspace")}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition hover:opacity-90 ${
+                    linkedInStatus?.publishing_ready || health.platforms?.linkedin?.publishing_ready
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : linkedInStatus?.reconnect_required || health.platforms?.linkedin?.reconnect_required
+                      ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                      : "border-slate-700 bg-slate-900 text-slate-300"
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {linkedInStatus?.publishing_ready || health.platforms?.linkedin?.publishing_ready
+                      ? linkedInStatus?.source === "oauth"
+                        ? "LinkedIn OAuth"
+                        : "LinkedIn .env"
+                      : linkedInStatus?.reconnect_required ||
+                        health.platforms?.linkedin?.reconnect_required
+                      ? "LinkedIn Reconnect"
+                      : "LinkedIn Off"}
+                  </span>
+                </a>
               </>
             )}
 
@@ -348,7 +476,7 @@ export default function App() {
           {banner && (
             <div
               role={banner.type === "error" ? "alert" : "status"}
-              className={`mb-5 flex items-center gap-2 rounded-xl border px-4 py-3 text-sm ${
+              className={`mb-5 flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm ${
                 banner.type === "error"
                   ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
                   : banner.type === "success"
@@ -356,12 +484,22 @@ export default function App() {
                   : "border-indigo-500/40 bg-indigo-500/10 text-indigo-200"
               }`}
             >
-              {banner.type === "error" ? (
-                <XCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              )}
-              <span>{banner.text}</span>
+              <div className="flex items-center gap-2">
+                {banner.type === "error" ? (
+                  <XCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                )}
+                <span>{banner.text}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setBanner(null)}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800/70 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
             </div>
           )}
         </div>
@@ -376,18 +514,31 @@ export default function App() {
             }}
           />
         ) : (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Left Column: Composer */}
-            <div className="lg:col-span-5">
-              <ComposerForm
-                onGenerate={handleGenerate}
-                isGenerating={isGenerating}
-                uploadProgress={uploadProgress}
-                platformReadiness={health?.platforms}
-                geminiConfigured={Boolean(health?.ai?.gemini_configured)}
-                ffmpegAvailable={Boolean(health?.media?.ffmpeg_available)}
-              />
-            </div>
+          <>
+            <PlatformConnections
+              linkedInStatus={linkedInStatus}
+              healthPlatforms={health?.platforms}
+              isLoading={isLoadingConnections}
+              isDisconnecting={isDisconnectingLinkedIn}
+              statusError={connectionError}
+              onConnectLinkedIn={startLinkedInLogin}
+              onDisconnectLinkedIn={handleDisconnectLinkedIn}
+              onRefresh={refreshAll}
+            />
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Left Column: Composer */}
+              <div className="lg:col-span-5">
+                <ComposerForm
+                  onGenerate={handleGenerate}
+                  isGenerating={isGenerating}
+                  uploadProgress={uploadProgress}
+                  platformReadiness={health?.platforms}
+                  linkedInStatus={linkedInStatus}
+                  geminiConfigured={Boolean(health?.ai?.gemini_configured)}
+                  ffmpegAvailable={Boolean(health?.media?.ffmpeg_available)}
+                />
+              </div>
 
             {/* Right Column: Platform Previews & Approval Gate */}
             <div className="space-y-5 lg:col-span-7">
@@ -516,6 +667,12 @@ export default function App() {
                         thumbnailUrl={activePost.media?.thumbnail_url}
                         fallbackImageUrl={activePost.image_url}
                         apiConfigured={Boolean(health?.platforms?.[variant.platform]?.configured)}
+                        linkedInStatus={
+                          variant.platform === "linkedin"
+                            ? linkedInStatus || health?.platforms?.linkedin
+                            : undefined
+                        }
+                        onReconnectLinkedIn={startLinkedInLogin}
                         onSaveEdit={handleSaveEdit}
                         onToggleApprove={handleToggleApprove}
                       />
@@ -561,6 +718,7 @@ export default function App() {
               )}
             </div>
           </div>
+          </>
         )}
       </main>
     </div>

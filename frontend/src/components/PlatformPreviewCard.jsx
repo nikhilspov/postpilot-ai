@@ -47,6 +47,8 @@ export function PlatformPreviewCard({
   thumbnailUrl,
   fallbackImageUrl,
   apiConfigured,
+  linkedInStatus,
+  onReconnectLinkedIn,
   onSaveEdit,
   onToggleApprove,
 }) {
@@ -101,6 +103,14 @@ export function PlatformPreviewCard({
 
   const previewUrl = mediaVariant?.preview_url || fallbackImageUrl;
   const isVideo = mediaVariant?.media_type === "video";
+  const isLinkedIn = variant.platform === "linkedin";
+  const displayHandle =
+    isLinkedIn && linkedInStatus?.display_name
+      ? linkedInStatus.display_name
+      : meta.handle;
+  const linkedInReconnectRequired = Boolean(
+    isLinkedIn && linkedInStatus?.reconnect_required
+  );
 
   return (
     <article
@@ -124,7 +134,7 @@ export function PlatformPreviewCard({
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400">{meta.handle}</p>
+            <p className="text-xs text-slate-400">{displayHandle}</p>
           </div>
         </div>
 
@@ -133,14 +143,47 @@ export function PlatformPreviewCard({
             className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
               apiConfigured
                 ? "bg-emerald-500/10 text-emerald-300"
+                : linkedInReconnectRequired
+                ? "bg-amber-500/15 text-amber-300"
                 : "bg-slate-800 text-slate-400"
             }`}
           >
-            {apiConfigured ? "API Ready" : "No API Token"}
+            {apiConfigured
+              ? "API Ready"
+              : linkedInReconnectRequired
+              ? "Reconnect Needed"
+              : "No API Token"}
           </span>
           <StatusBadge status={variant.status} approved={variant.approved} />
         </div>
       </header>
+
+      {linkedInReconnectRequired && (
+        <div
+          role="status"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>
+              {linkedInStatus?.decrypt_error
+                ? "LinkedIn credentials could not be decrypted. Reconnect LinkedIn before publishing."
+                : linkedInStatus?.expired
+                ? "LinkedIn session expired. Reconnect LinkedIn before publishing."
+                : "LinkedIn is missing publishing permission (w_member_social). Reconnect to publish."}
+            </span>
+          </div>
+          {linkedInStatus?.oauth_configured && typeof onReconnectLinkedIn === "function" && (
+            <button
+              type="button"
+              onClick={onReconnectLinkedIn}
+              className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              Reconnect LinkedIn
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Platform-Optimized Media Preview */}
       {previewUrl && (
