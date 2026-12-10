@@ -296,6 +296,7 @@ class LinkedInOAuthServiceTests(unittest.TestCase):
                 )
                 conn.commit()
             status = get_linkedin_connection_status()
+            self.assertTrue(status["signed_in"])
             self.assertFalse(status["publishing_ready"])
             self.assertFalse(status["connected"])
             self.assertEqual(status["missing_scopes"], ["w_member_social"])
@@ -419,7 +420,8 @@ class LinkedInOAuthServiceTests(unittest.TestCase):
                     _run_coro(complete_oauth_callback("bad_code", state))
 
             msg = str(ctx.exception)
-            self.assertIn("Authorization code expired", msg)
+            self.assertIn("invalid or expired authorization code", msg)
+            self.assertNotIn("Authorization code expired", msg)
             self.assertNotIn("test_li_client_secret_value", msg)
 
 

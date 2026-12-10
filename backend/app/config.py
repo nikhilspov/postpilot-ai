@@ -26,7 +26,7 @@ class Settings:
         self.app_env: str = os.getenv("APP_ENV", "development")
         self.host: str = os.getenv("HOST", "127.0.0.1")
         self.port: int = int(os.getenv("PORT", "8001"))
-        self.frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+        self.frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").strip() or "http://localhost:5173"
 
         db_raw = os.getenv("DATABASE_PATH", "./data/postpilot.db")
         upload_raw = os.getenv("UPLOAD_DIR", "./uploads")

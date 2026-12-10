@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlencode
 import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from app.config import get_settings
 from app.db import add_log, fetch_post_with_drafts, get_conn, init_db, new_id, utc_now_iso
@@ -25,6 +26,15 @@ from app.services.gemini_service import GeminiServiceError, generate_platform_ca
 from app.services.image_optimizer import (
     generate_platform_image_variants,
     inspect_image_bytes,
+)
+from app.services.linkedin_oauth import (
+    LinkedInOAuthError,
+    build_authorization_url,
+    complete_oauth_callback,
+    consume_oauth_state,
+    disconnect_linkedin_account,
+    get_active_linkedin_credentials,
+    get_linkedin_connection_status,
 )
 from app.services.publishing_service import (
     publish_post_platforms,
@@ -139,6 +149,42 @@ def _serve_safe_file(base_dir: Path, filename: str) -> FileResponse:
 def health_check() -> dict:
     """Return service health and configuration readiness without exposing any secrets."""
     current = get_settings()
+    platforms = dict(current.platform_readiness)
+
+    li_status = get_linkedin_connection_status()
+    token, _urn, active_source = get_active_linkedin_credentials()
+    li_decrypt_error = bool(li_status.get("decrypt_error") or active_source == "decrypt_error")
+    li_publishing_ready = bool(li_status["publishing_ready"] and token and not li_decrypt_error)
+    li_signed_in = bool(li_status.get("signed_in") and not li_decrypt_error)
+    missing_li: list[str] = []
+
+    if not li_publishing_ready:
+        if li_decrypt_error:
+            missing_li.append("TOKEN_ENCRYPTION_KEY")
+        elif li_status["source"] == "oauth":
+            if li_status["expired"]:
+                missing_li.append("LINKEDIN_OAUTH_TOKEN_EXPIRED")
+            if li_status["missing_scopes"]:
+                missing_li.extend(li_status["missing_scopes"])
+        else:
+            if not li_status["oauth_configured"]:
+                missing_li.append("LINKEDIN_OAUTH_CONFIG")
+            missing_li.extend(platforms["linkedin"]["missing"])
+
+    platforms["linkedin"] = {
+        "configured": li_publishing_ready,
+        "signed_in": li_signed_in,
+        "connected": bool(li_status["connected"] and not li_decrypt_error),
+        "publishing_ready": li_publishing_ready,
+        "oauth_configured": bool(li_status["oauth_configured"]),
+        "source": "decrypt_error" if li_decrypt_error else li_status["source"],
+        "expired": bool(li_status["expired"]),
+        "decrypt_error": li_decrypt_error,
+        "reconnect_required": bool(li_status["reconnect_required"] or li_decrypt_error),
+        "missing_scopes": list(li_status["missing_scopes"]),
+        "missing": missing_li,
+    }
+
     return {
         "status": "ok",
         "service": "PostPilot AI Backend",
@@ -148,7 +194,96 @@ def health_check() -> dict:
             "model": current.gemini_model,
         },
         "media": current.media_capabilities,
-        "platforms": current.platform_readiness,
+        "platforms": platforms,
+    }
+
+
+_SAFE_OAUTH_ERROR_REASONS = {
+    "access_denied": "access_denied",
+    "user_cancelled_login": "access_denied",
+    "user_cancelled_authorize": "access_denied",
+    "oauth_not_configured": "oauth_not_configured",
+    "encryption_key_invalid": "oauth_not_configured",
+    "invalid_state": "invalid_state",
+    "state_expired": "state_expired",
+    "missing_code": "missing_code",
+    "missing_publish_scope": "missing_publish_scope",
+    "network_error": "provider_error",
+    "provider_error": "provider_error",
+    "oauth_error": "oauth_error",
+    "server_error": "provider_error",
+    "temporarily_unavailable": "provider_error",
+    "invalid_request": "oauth_error",
+    "unauthorized_client": "oauth_error",
+    "invalid_scope": "missing_publish_scope",
+}
+_SAFE_STATUS_FLAGS = {"connected", "error"}
+
+
+def _frontend_oauth_redirect(status_flag: str, reason_code: str | None = None) -> RedirectResponse:
+    """Redirect back to the fixed configured frontend origin with predefined status codes only."""
+    base = get_settings().frontend_origin.rstrip("/")
+    safe_flag = status_flag if status_flag in _SAFE_STATUS_FLAGS else "error"
+    params: dict[str, str] = {"linkedin": safe_flag}
+    if reason_code:
+        params["reason"] = _SAFE_OAUTH_ERROR_REASONS.get(reason_code, "oauth_error")
+    return RedirectResponse(url=f"{base}/?{urlencode(params)}", status_code=302)
+
+
+@app.get("/api/auth/linkedin/status")
+def linkedin_auth_status() -> dict:
+    """Return safe LinkedIn OAuth/env connection metadata without any tokens or secrets."""
+    return get_linkedin_connection_status()
+
+
+@app.get("/api/auth/linkedin/login")
+def linkedin_auth_login() -> RedirectResponse:
+    """Generate a single-use CSRF state and redirect the browser to LinkedIn OAuth consent."""
+    try:
+        auth_url = build_authorization_url()
+    except LinkedInOAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@app.get("/api/auth/linkedin/callback")
+async def linkedin_auth_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    error_description: str | None = None,
+) -> RedirectResponse:
+    """Handle LinkedIn OAuth callback, enforcing single-use state on both success and denial."""
+    del error_description  # Never reflect raw provider descriptions into frontend URLs.
+    if error:
+        try:
+            consume_oauth_state(state or "")
+        except LinkedInOAuthError as exc:
+            safe_reason = _SAFE_OAUTH_ERROR_REASONS.get(exc.reason_code, "invalid_state")
+            return _frontend_oauth_redirect("error", safe_reason)
+
+        normalized_err = error.strip().lower()
+        safe_reason = _SAFE_OAUTH_ERROR_REASONS.get(normalized_err, "provider_error")
+        return _frontend_oauth_redirect("error", safe_reason)
+
+    try:
+        await complete_oauth_callback(code or "", state or "")
+    except LinkedInOAuthError as exc:
+        safe_reason = _SAFE_OAUTH_ERROR_REASONS.get(exc.reason_code, "oauth_error")
+        return _frontend_oauth_redirect("error", safe_reason)
+
+    return _frontend_oauth_redirect("connected")
+
+
+@app.post("/api/auth/linkedin/disconnect")
+def linkedin_auth_disconnect() -> dict:
+    """Disconnect LinkedIn OAuth credentials while preserving posts, media, and logs."""
+    removed = disconnect_linkedin_account()
+    return {
+        "provider": "linkedin",
+        "disconnected": True,
+        "removed": removed,
+        "status": get_linkedin_connection_status(),
     }
 
 

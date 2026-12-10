@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from app.adapters import get_adapter
-from app.adapters.base import PublishPayload
+from app.adapters.base import PublishPayload, PublishResult
 from app.config import get_settings
 from app.db import add_log, fetch_post_with_drafts, get_conn, new_id, utc_now_iso
 
@@ -127,7 +127,13 @@ async def publish_post_platforms(post_id: str, platforms: list[str]) -> dict:
             public_media_url=public_media_url,
         )
         adapter = get_adapter(job["platform"])
-        result = await adapter.publish(payload)
+        try:
+            result = await adapter.publish(payload)
+        except Exception as exc:
+            result = PublishResult(
+                success=False,
+                error_message=f"Publishing failed unexpectedly ({type(exc).__name__}).",
+            )
         now = utc_now_iso()
 
         with get_conn() as conn:

@@ -34,12 +34,28 @@ OAUTH_STATE_TTL_MINUTES = 10
 REQUIRED_PUBLISH_SCOPE = "w_member_social"
 
 
-class LinkedInOAuthError(RuntimeError):
-    """Sanitized OAuth error preserving an appropriate HTTP status code."""
+_TOKEN_ERROR_MESSAGES = {
+    "invalid_grant": "LinkedIn token exchange failed: invalid or expired authorization code.",
+    "invalid_client": "LinkedIn token exchange failed: invalid client configuration.",
+    "invalid_request": "LinkedIn token exchange failed: invalid OAuth token request.",
+    "unauthorized_client": "LinkedIn token exchange failed: client is not authorized for this grant.",
+    "unsupported_grant_type": "LinkedIn token exchange failed: unsupported grant type.",
+    "access_denied": "LinkedIn token exchange failed: access was denied.",
+}
 
-    def __init__(self, message: str, status_code: int = 400) -> None:
+
+class LinkedInOAuthError(RuntimeError):
+    """Sanitized OAuth error preserving an appropriate HTTP status code and reason code."""
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 400,
+        reason_code: str = "oauth_error",
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.reason_code = reason_code
 
 
 def _parse_utc_timestamp(raw: str) -> datetime:
@@ -68,11 +84,13 @@ def _safe_json_object(resp: httpx.Response, endpoint_name: str) -> dict[str, Any
         raise LinkedInOAuthError(
             f"{endpoint_name} returned a malformed or non-JSON response.",
             status_code=502,
+            reason_code="provider_error",
         ) from exc
     if not isinstance(data, dict):
         raise LinkedInOAuthError(
             f"{endpoint_name} returned an unexpected JSON structure.",
             status_code=502,
+            reason_code="provider_error",
         )
     return data
 
@@ -92,12 +110,17 @@ def _require_oauth_settings() -> None:
         raise LinkedInOAuthError(
             f"LinkedIn OAuth is not configured: missing {', '.join(missing)} in backend/.env.",
             status_code=400,
+            reason_code="oauth_not_configured",
         )
 
     try:
         validate_encryption_key()
     except TokenEncryptionError as exc:
-        raise LinkedInOAuthError(str(exc), status_code=500) from exc
+        raise LinkedInOAuthError(
+            str(exc),
+            status_code=500,
+            reason_code="encryption_key_invalid",
+        ) from exc
 
 
 def create_oauth_state() -> str:
@@ -125,7 +148,11 @@ def consume_oauth_state(state: str) -> None:
     """Atomically validate and consume a single-use OAuth state token."""
     cleaned = state.strip() if isinstance(state, str) else ""
     if len(cleaned) < 16:
-        raise LinkedInOAuthError("Missing or invalid OAuth state parameter.", status_code=400)
+        raise LinkedInOAuthError(
+            "Missing or invalid OAuth state parameter.",
+            status_code=400,
+            reason_code="invalid_state",
+        )
 
     now_dt = datetime.now(timezone.utc)
     with get_conn() as conn:
@@ -152,17 +179,23 @@ def consume_oauth_state(state: str) -> None:
         raise LinkedInOAuthError(
             "Invalid or already-used OAuth state. Please restart LinkedIn sign-in.",
             status_code=400,
+            reason_code="invalid_state",
         )
 
     try:
         expires_dt = _parse_utc_timestamp(row["expires_at"])
     except ValueError as exc:
-        raise LinkedInOAuthError("Corrupted OAuth state timestamp.", status_code=400) from exc
+        raise LinkedInOAuthError(
+            "Corrupted OAuth state timestamp.",
+            status_code=400,
+            reason_code="invalid_state",
+        ) from exc
 
     if expires_dt <= now_dt:
         raise LinkedInOAuthError(
             "LinkedIn sign-in session expired (10-minute limit). Please try again.",
             status_code=400,
+            reason_code="state_expired",
         )
 
 
@@ -186,7 +219,11 @@ async def exchange_code_for_token(code: str) -> dict[str, Any]:
     """Exchange a LinkedIn authorization code for an access token server-side."""
     cleaned_code = code.strip() if isinstance(code, str) else ""
     if not cleaned_code:
-        raise LinkedInOAuthError("Missing LinkedIn authorization code.", status_code=400)
+        raise LinkedInOAuthError(
+            "Missing LinkedIn authorization code.",
+            status_code=400,
+            reason_code="missing_code",
+        )
 
     _require_oauth_settings()
     settings = get_settings()
@@ -208,6 +245,7 @@ async def exchange_code_for_token(code: str) -> dict[str, Any]:
         raise LinkedInOAuthError(
             f"Network error contacting LinkedIn token endpoint: {type(exc).__name__}",
             status_code=502,
+            reason_code="network_error",
         ) from exc
 
     if resp.status_code >= 400:
@@ -219,11 +257,16 @@ async def exchange_code_for_token(code: str) -> dict[str, Any]:
         except (ValueError, json.JSONDecodeError):
             err_body = {}
 
-        desc = err_body.get("error_description") or err_body.get("error") or f"HTTP {resp.status_code}"
+        err_code = str(err_body.get("error") or "").strip().lower()
+        safe_msg = _TOKEN_ERROR_MESSAGES.get(
+            err_code,
+            f"LinkedIn token exchange failed (HTTP {resp.status_code}).",
+        )
         status = 400 if resp.status_code < 500 else 502
         raise LinkedInOAuthError(
-            f"LinkedIn token exchange failed: {desc}",
+            safe_msg,
             status_code=status,
+            reason_code="provider_error",
         )
 
     body = _safe_json_object(resp, "LinkedIn token endpoint")
@@ -232,6 +275,7 @@ async def exchange_code_for_token(code: str) -> dict[str, Any]:
         raise LinkedInOAuthError(
             "LinkedIn token response did not include an access_token.",
             status_code=502,
+            reason_code="provider_error",
         )
 
     return body
@@ -249,6 +293,7 @@ async def fetch_userinfo(access_token: str) -> dict[str, str]:
         raise LinkedInOAuthError(
             f"Network error contacting LinkedIn userinfo endpoint: {type(exc).__name__}",
             status_code=502,
+            reason_code="network_error",
         ) from exc
 
     if resp.status_code >= 400:
@@ -256,6 +301,7 @@ async def fetch_userinfo(access_token: str) -> dict[str, str]:
             f"Failed to retrieve LinkedIn profile via userinfo (HTTP {resp.status_code}). "
             "Verify 'openid' and 'profile' scopes.",
             status_code=401 if resp.status_code in (401, 403) else 502,
+            reason_code="provider_error",
         )
 
     data = _safe_json_object(resp, "LinkedIn userinfo endpoint")
@@ -264,6 +310,7 @@ async def fetch_userinfo(access_token: str) -> dict[str, str]:
         raise LinkedInOAuthError(
             "LinkedIn userinfo response did not include member 'sub' identifier.",
             status_code=502,
+            reason_code="provider_error",
         )
 
     display_name = str(data.get("name") or "").strip()
@@ -287,12 +334,14 @@ def _parse_expires_in(raw: Any) -> int | None:
         raise LinkedInOAuthError(
             "LinkedIn token response contained an invalid 'expires_in' value.",
             status_code=502,
+            reason_code="provider_error",
         )
     seconds = int(raw)
     if seconds <= 0:
         raise LinkedInOAuthError(
             "LinkedIn token response contained a non-positive 'expires_in' value.",
             status_code=502,
+            reason_code="provider_error",
         )
     return seconds
 
@@ -395,6 +444,7 @@ async def complete_oauth_callback(code: str, state: str) -> dict[str, Any]:
         raise LinkedInOAuthError(
             f"LinkedIn did not grant the required '{REQUIRED_PUBLISH_SCOPE}' permission for publishing.",
             status_code=403,
+            reason_code="missing_publish_scope",
         )
 
     profile = await fetch_userinfo(access_token)
@@ -409,18 +459,26 @@ async def complete_oauth_callback(code: str, state: str) -> dict[str, Any]:
     )
 
 
+def _fetch_connected_account_row(columns: str) -> sqlite3.Row | None:
+    """Read the LinkedIn connected_accounts row, safely handling uninitialized DBs."""
+    try:
+        with get_conn() as conn:
+            return conn.execute(
+                f"SELECT {columns} FROM connected_accounts WHERE provider = ?",
+                (LINKEDIN_PROVIDER,),
+            ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+
+
 def get_linkedin_connection_status() -> dict[str, Any]:
     """Return safe, non-secret connection and publishing-readiness status for LinkedIn."""
     settings = get_settings()
-    with get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT account_id, author_urn, display_name, scopes, expires_at, connected_at, updated_at
-            FROM connected_accounts
-            WHERE provider = ?
-            """,
-            (LINKEDIN_PROVIDER,),
-        ).fetchone()
+    row = _fetch_connected_account_row(
+        "account_id, author_urn, display_name, scopes, encrypted_access_token, expires_at, connected_at, updated_at"
+    )
 
     if row:
         expired = False
@@ -435,17 +493,31 @@ def get_linkedin_connection_status() -> dict[str, Any]:
         scopes = _parse_scopes(row["scopes"])
         has_publish_scope = REQUIRED_PUBLISH_SCOPE in scopes
         missing_scopes = [] if has_publish_scope else [REQUIRED_PUBLISH_SCOPE]
-        publishing_ready = (not expired) and has_publish_scope
+
+        decrypt_error = False
+        if not expired:
+            if not settings.token_encryption_configured:
+                decrypt_error = True
+            elif has_publish_scope:
+                try:
+                    decrypt_token(row["encrypted_access_token"])
+                except TokenEncryptionError:
+                    decrypt_error = True
+
+        signed_in = (not expired) and (not decrypt_error)
+        publishing_ready = signed_in and has_publish_scope
 
         return {
             "provider": LINKEDIN_PROVIDER,
             "oauth_configured": settings.linkedin_oauth_configured,
+            "signed_in": signed_in,
             "connected": publishing_ready,
             "publishing_ready": publishing_ready,
             "expired": expired,
-            "reconnect_required": expired or (not has_publish_scope),
+            "decrypt_error": decrypt_error,
+            "reconnect_required": expired or (not has_publish_scope) or decrypt_error,
             "missing_scopes": missing_scopes,
-            "source": "oauth",
+            "source": "decrypt_error" if decrypt_error else "oauth",
             "account_id": row["account_id"],
             "author_urn": row["author_urn"],
             "display_name": row["display_name"],
@@ -459,9 +531,11 @@ def get_linkedin_connection_status() -> dict[str, Any]:
     return {
         "provider": LINKEDIN_PROVIDER,
         "oauth_configured": settings.linkedin_oauth_configured,
+        "signed_in": False,
         "connected": env_connected,
         "publishing_ready": env_connected,
         "expired": False,
+        "decrypt_error": False,
         "reconnect_required": False,
         "missing_scopes": [],
         "source": "env" if env_connected else "none",
@@ -492,21 +566,11 @@ def get_active_linkedin_credentials() -> tuple[str | None, str | None, str]:
     If an OAuth access token is expired, malformed, or lacks `w_member_social`, this fails
     closed and returns `(None, author_urn, reason)` so the user is prompted to reconnect.
     """
-    with get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT author_urn, scopes, encrypted_access_token, expires_at
-            FROM connected_accounts
-            WHERE provider = ?
-            """,
-            (LINKEDIN_PROVIDER,),
-        ).fetchone()
+    row = _fetch_connected_account_row(
+        "author_urn, scopes, encrypted_access_token, expires_at"
+    )
 
     if row:
-        scopes = _parse_scopes(row["scopes"])
-        if REQUIRED_PUBLISH_SCOPE not in scopes:
-            return None, row["author_urn"], "missing_scope"
-
         if row["expires_at"]:
             try:
                 exp_dt = _parse_utc_timestamp(row["expires_at"])
@@ -514,6 +578,13 @@ def get_active_linkedin_credentials() -> tuple[str | None, str | None, str]:
                     return None, row["author_urn"], "expired_oauth"
             except ValueError:
                 return None, row["author_urn"], "expired_oauth"
+
+        if not get_settings().token_encryption_configured:
+            return None, row["author_urn"], "decrypt_error"
+
+        scopes = _parse_scopes(row["scopes"])
+        if REQUIRED_PUBLISH_SCOPE not in scopes:
+            return None, row["author_urn"], "missing_scope"
 
         try:
             token = decrypt_token(row["encrypted_access_token"])
