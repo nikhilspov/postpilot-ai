@@ -48,6 +48,7 @@ class Settings:
         self.instagram_business_account_id: str = os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip()
         self.instagram_access_token: str = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
         self.public_base_url: str = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+        self.token_encryption_key: str = os.getenv("TOKEN_ENCRYPTION_KEY", "").strip()
 
         self.ffmpeg_resolution: ExecutableResolution = resolve_executable(
             "ffmpeg",

@@ -1,6 +1,6 @@
 """SQLite database helper, schema migrations, and media metadata persistence."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import sqlite3
@@ -36,7 +36,7 @@ def init_db() -> None:
     settings.variants_dir.mkdir(parents=True, exist_ok=True)
     settings.thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
-    with sqlite3.connect(settings.database_path) as conn:
+    with closing(sqlite3.connect(settings.database_path)) as conn:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.executescript(
             """
@@ -117,6 +117,27 @@ def init_db() -> None:
                 detail TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS connected_accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT UNIQUE NOT NULL,
+                account_id TEXT,
+                author_urn TEXT NOT NULL,
+                display_name TEXT,
+                scopes TEXT,
+                encrypted_access_token TEXT NOT NULL,
+                encrypted_refresh_token TEXT,
+                expires_at TEXT,
+                connected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS oauth_states (
+                state TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
             """
         )
