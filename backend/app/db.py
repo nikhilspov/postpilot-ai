@@ -166,13 +166,20 @@ def init_db() -> None:
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    """Yield a SQLite connection with row_factory and foreign keys enabled."""
+    """Yield a SQLite connection with row_factory, foreign keys, and safe rollback."""
     settings = get_settings()
-    conn = sqlite3.connect(settings.database_path, check_same_thread=False)
+    conn = sqlite3.connect(
+        settings.database_path,
+        timeout=15.0,
+        check_same_thread=False,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
         yield conn
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

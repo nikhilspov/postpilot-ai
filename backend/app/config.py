@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 import os
 
+from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 
 from app.services.media_tools import ExecutableResolution, resolve_executable
@@ -41,6 +42,18 @@ class Settings:
         self.linkedin_access_token: str = os.getenv("LINKEDIN_ACCESS_TOKEN", "").strip()
         self.linkedin_author_urn: str = os.getenv("LINKEDIN_AUTHOR_URN", "").strip()
         self.linkedin_api_version: str = os.getenv("LINKEDIN_API_VERSION", "202504").strip()
+        self.linkedin_client_id: str = os.getenv("LINKEDIN_CLIENT_ID", "").strip()
+        self.linkedin_client_secret: str = os.getenv("LINKEDIN_CLIENT_SECRET", "").strip()
+        self.linkedin_redirect_uri: str = os.getenv(
+            "LINKEDIN_REDIRECT_URI",
+            "http://127.0.0.1:8001/api/auth/linkedin/callback",
+        ).strip()
+        raw_li_scopes = os.getenv(
+            "LINKEDIN_OAUTH_SCOPES", "openid profile w_member_social"
+        ).strip()
+        self.linkedin_oauth_scopes: list[str] = [
+            scope for scope in raw_li_scopes.replace(",", " ").split() if scope
+        ] or ["openid", "profile", "w_member_social"]
 
         self.facebook_page_id: str = os.getenv("FACEBOOK_PAGE_ID", "").strip()
         self.facebook_page_access_token: str = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip()
@@ -66,6 +79,25 @@ class Settings:
     @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key)
+
+    @property
+    def token_encryption_configured(self) -> bool:
+        if not self.token_encryption_key:
+            return False
+        try:
+            Fernet(self.token_encryption_key.encode("utf-8"))
+            return True
+        except (ValueError, TypeError):
+            return False
+
+    @property
+    def linkedin_oauth_configured(self) -> bool:
+        return bool(
+            self.linkedin_client_id
+            and self.linkedin_client_secret
+            and self.linkedin_redirect_uri
+            and self.token_encryption_configured
+        )
 
     @property
     def media_capabilities(self) -> dict[str, object]:

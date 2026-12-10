@@ -24,6 +24,11 @@ def _get_fernet() -> Fernet:
         ) from exc
 
 
+def validate_encryption_key() -> None:
+    """Validate that TOKEN_ENCRYPTION_KEY is configured and a valid Fernet key."""
+    _get_fernet()
+
+
 def encrypt_token(plaintext_token: str) -> str:
     """Encrypt a plaintext OAuth token for storage at rest."""
     if not isinstance(plaintext_token, str) or not plaintext_token.strip():
